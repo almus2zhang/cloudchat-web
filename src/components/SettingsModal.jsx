@@ -1,3 +1,4 @@
+import OneYesSyncTab from './OneYesSyncTab';
 import React, { useState, useEffect } from 'react';
 import { cacheFile } from '../services/db';
 import { StorageClient } from '../services/storage';
@@ -32,6 +33,7 @@ export default function SettingsModal({
   onSaveProfile, 
   onDeleteProfile,
   onSwitchProfile,
+  onUpdateProfiles,
   storageClient,
   resolveAvatarUrl,
   onTriggerOtaCheck
@@ -296,6 +298,17 @@ export default function SettingsModal({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('oneyes')}
+              className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition-all flex items-center gap-1.5 ${
+                activeTab === 'oneyes'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-textSecondary hover:text-textPrimary hover:bg-white/5'
+              }`}
+            >
+              <i className="fa-solid fa-arrows-rotate"></i> OneYes 同步
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setActiveTab('about');
                 setOtaCheckStatus(null);
@@ -318,7 +331,7 @@ export default function SettingsModal({
         {/* Body */}
         <div className="p-6 max-h-[75vh] overflow-y-auto flex flex-col gap-5">
           
-          {activeTab === 'about' ? (
+          {activeTab === 'about' || activeTab === 'oneyes' ? (
             /* ABOUT & OTA UPDATE TAB */
             <div className="flex flex-col gap-5 animate-fade-in">
               <div className="flex items-center gap-4 p-4 rounded-xl bg-bgPrimary border border-borderColor">
@@ -452,6 +465,13 @@ export default function SettingsModal({
                 </div>
               </div>
             </div>
+          ) : activeTab === 'oneyes' ? (
+            <OneYesSyncTab
+              profiles={profiles}
+              onUpdateProfiles={onUpdateProfiles}
+              aiConfig={aiConfig}
+              setAiConfig={setAiConfig}
+            />
           ) : activeTab === 'ai' ? (
             /* AI CONFIGURATION TAB */
             <div className="flex flex-col gap-4 animate-fade-in">
@@ -1130,7 +1150,7 @@ export default function SettingsModal({
 
         {/* Footer */}
         <div className="px-6 py-4 bg-bgPrimary/30 border-t border-borderColor flex justify-end gap-3">
-          {activeTab === 'about' ? (
+          {activeTab === 'about' || activeTab === 'oneyes' ? (
             <button 
               className="px-5 py-2 text-sm font-semibold text-white bg-accentColor hover:bg-accentHover rounded-lg transition-colors shadow-lg shadow-accentColor/10"
               onClick={onClose}

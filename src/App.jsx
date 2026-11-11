@@ -2177,6 +2177,22 @@ export default function App() {
   };
 
   // --- Profile Settings Actions ---
+  const handleUpdateProfiles = (newProfiles, newActiveId) => {
+    if (!Array.isArray(newProfiles)) return;
+    setProfiles(newProfiles);
+    localStorage.setItem('cloudchat_web_profiles', JSON.stringify(newProfiles));
+    const targetId = newActiveId || (newProfiles.find(p => p.id === activeProfileId) ? activeProfileId : newProfiles[0]?.id);
+    if (targetId) {
+      setActiveProfileId(targetId);
+      localStorage.setItem('cloudchat_web_active_profile_id', targetId);
+      const activeProf = newProfiles.find(p => p.id === targetId);
+      if (activeProf) {
+        activeClientRef.current = StorageClient.create(activeProf);
+        currentProfileRef.current = activeProf;
+      }
+    }
+  };
+
   const handleSaveProfile = (profile) => {
     const oldProfile = currentProfile;
     // 修改服务器地址(webDavUrl/endpoint)、用户名(webDavUser)、密码(webDavPassword)不算改变存储路径，保留本地缓存
@@ -2632,6 +2648,7 @@ export default function App() {
         activeProfileId={activeProfileId}
         onClose={() => setSettingsOpen(false)}
         onSaveProfile={handleSaveProfile}
+        onUpdateProfiles={handleUpdateProfiles}
         onDeleteProfile={handleDeleteProfile}
         onSwitchProfile={(pId) => { setActiveProfileId(pId); localStorage.setItem('cloudchat_web_active_profile_id', pId); }}
         storageClient={activeClientRef.current}
