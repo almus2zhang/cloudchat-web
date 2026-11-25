@@ -2311,6 +2311,8 @@ export default function App() {
   const lastProcessedPathRef = useRef({});
 
   useEffect(() => {
+    const isTauri = typeof window !== 'undefined' && !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
+
     const handleDragOver = (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -2544,7 +2546,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-[100dvh] w-screen overflow-hidden bg-bgPrimary select-none relative">
+    <div className="flex h-[100dvh] w-full max-w-full overflow-hidden overflow-x-hidden bg-bgPrimary select-none relative">
         {/* Sidebar Component */}
         <Sidebar 
         isOpen={sidebarOpen}

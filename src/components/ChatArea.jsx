@@ -1526,9 +1526,9 @@ export default function ChatArea({
   };
 
   return (
-    <main className="flex-1 flex flex-col min-w-0 bg-bgPrimary relative h-full">
+    <main className="flex-1 flex flex-col min-w-0 max-w-full overflow-x-hidden bg-bgPrimary relative h-full">
       {/* Header */}
-      <header className="min-h-[3.5rem] h-auto border-b border-borderColor flex flex-wrap items-center px-3 sm:px-4 py-2 justify-between bg-bgSecondary shrink-0 relative transition-all gap-2">
+      <header className="min-h-[3.5rem] h-auto border-b border-borderColor flex flex-wrap items-center px-3 sm:px-4 py-2 justify-between bg-bgSecondary shrink-0 relative transition-all gap-2 max-w-full overflow-x-hidden">
         <div className="flex items-center gap-3 min-w-0">
           <button 
             onClick={onToggleSidebar}
@@ -1849,7 +1849,7 @@ export default function ChatArea({
       </header>
 
       {/* Message List Container (Middle Window Only) */}
-      <div className="flex-1 min-h-0 relative flex flex-col">
+      <div className="flex-1 min-h-0 relative flex flex-col max-w-full overflow-x-hidden">
         <div 
           ref={listRef}
         onScroll={handleScroll}
@@ -1865,7 +1865,7 @@ export default function ChatArea({
             onClearSelection();
           }
         }}
-        className="flex-1 overflow-y-auto px-2 py-4 space-y-4 min-w-0 cursor-default"
+        className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-4 space-y-4 min-w-0 max-w-full cursor-default"
       >
         {/* WebDAV Diary Web Pages Section */}
         {activeCategory === 'diary' && (
@@ -2185,7 +2185,7 @@ export default function ChatArea({
                   )}
 
                   {/* Bubble Content Body */}
-                  <div className="relative">
+                  <div className="relative max-w-full">
                     {isGroup ? (
                       item.messages.every(m => {
                         const t = String(m.type || '').toUpperCase();
@@ -2318,10 +2318,10 @@ export default function ChatArea({
                                   ) : null;
 
                                   return (
-                                    <div className="flex flex-col items-start pr-4 max-w-full">
+                                    <div className="flex flex-col items-start pr-4 max-w-full min-w-0">
                                       {isLong && <div className="mb-1.5">{toggleBtn}</div>}
                                       {isMarkdown ? (
-                                        <div className={`select-text max-w-full ${isLong && !isExpanded ? 'max-h-[4.8rem] overflow-hidden relative' : ''}`}>
+                                        <div className={`select-text max-w-full min-w-0 ${isLong && !isExpanded ? 'max-h-[4.8rem] overflow-hidden relative' : ''}`}>
                                           <MarkdownView 
                                             content={fullText} 
                                             isOutgoing={item.isOutgoing} 
@@ -2331,7 +2331,7 @@ export default function ChatArea({
                                       ) : (
                                         <span
                                           style={isLong && !isExpanded ? { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}}
-                                          className={`text-[14.5px] whitespace-pre-wrap break-words leading-relaxed select-text font-normal ${item.isOutgoing ? 'text-white' : 'text-textPrimary'}`}
+                                          className={`text-[14.5px] whitespace-pre-wrap break-all leading-relaxed select-text font-normal max-w-full ${item.isOutgoing ? 'text-white' : 'text-textPrimary'}`}
                                         >
                                           {renderTextWithUrls(fullText, item.isOutgoing, (url) => setUrlActionModal({ isOpen: true, url }))}
                                         </span>
@@ -2538,7 +2538,7 @@ export default function ChatArea({
                             });
                           }
                         }}
-                        className={`text-sm relative break-words select-text ${
+                        className={`text-sm relative break-words select-text max-w-full ${
                           ['IMAGE', 'VIDEO'].includes(item.type) && !item.caption
                             ? ''
                             : `px-3.5 py-2.5 rounded-xl border shadow-sm ${
@@ -2578,10 +2578,10 @@ export default function ChatArea({
                           ) : null;
 
                           return (
-                            <div className="flex flex-col items-start max-w-full">
+                            <div className="flex flex-col items-start max-w-full min-w-0">
                               {isLong && <div className="mb-1.5">{toggleBtn}</div>}
                               {isMarkdown ? (
-                                <div className={`select-text max-w-full ${isLong && !isExpanded ? 'max-h-[4.8rem] overflow-hidden relative' : ''}`}>
+                                <div className={`select-text max-w-full min-w-0 ${isLong && !isExpanded ? 'max-h-[4.8rem] overflow-hidden relative' : ''}`}>
                                   <MarkdownView 
                                     content={fullText} 
                                     isOutgoing={item.isOutgoing} 
@@ -2591,7 +2591,7 @@ export default function ChatArea({
                               ) : (
                                 <span
                                   style={isLong && !isExpanded ? { display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}}
-                                  className="whitespace-pre-wrap break-words leading-relaxed select-text font-normal text-[14.5px]"
+                                  className="whitespace-pre-wrap break-all leading-relaxed select-text font-normal text-[14.5px] max-w-full"
                                 >
                                   {renderTextWithUrls(fullText, item.isOutgoing, (url) => setUrlActionModal({ isOpen: true, url }))}
                                 </span>
@@ -2635,7 +2635,7 @@ export default function ChatArea({
 
                           return (
                             /* Audio Player Card */
-                            <div className="flex flex-col gap-2 font-sans min-w-[220px]">
+                            <div className="flex flex-col gap-2 font-sans min-w-0 max-w-full">
                               <div className="flex items-center gap-3.5">
                                 <audio 
                                   ref={el => audioRefs.current[item.id] = el}
@@ -2756,7 +2756,7 @@ export default function ChatArea({
 
                         {item.type === 'FILE' && (
                           /* File card (APK, PDF, ZIP, etc.) */
-                          <div className="flex items-center gap-3.5 min-w-[240px] font-sans justify-between">
+                          <div className="flex items-center gap-3.5 min-w-0 max-w-full font-sans justify-between">
                             <div 
                               onClick={(e) => {
                                 if (selectedMessageIds.size > 0) return;
@@ -2867,7 +2867,7 @@ export default function ChatArea({
                         {item.type === 'FOLDER' && (
                           /* Folder Card */
                           <div 
-                            className="flex items-center gap-3.5 min-w-[200px] font-sans cursor-pointer hover:opacity-80 p-1"
+                            className="flex items-center gap-3.5 min-w-0 max-w-full font-sans cursor-pointer hover:opacity-80 p-1"
                             onClick={(e) => {
                               if (selectedMessageIds.size > 0) return;
                               e.stopPropagation();
@@ -3016,7 +3016,7 @@ export default function ChatArea({
 
       {/* Inputs Footer Area - Hide when viewing diary category */}
       {activeCategory !== 'diary' && (
-        <footer className="border-t border-borderColor bg-bgSecondary p-2 shrink-0">
+        <footer className="border-t border-borderColor bg-bgSecondary p-2 shrink-0 max-w-full overflow-x-hidden">
           <div className="flex gap-2 items-end">
             <label className="w-9 h-9 rounded flex items-center justify-center text-textSecondary hover:text-accentColor hover:bg-white/5 transition-all cursor-pointer shrink-0">
               <input 
