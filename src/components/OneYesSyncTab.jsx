@@ -273,7 +273,19 @@ export default function OneYesSyncTab({
 
       const remoteAccounts = res.content.accounts || res.content.profiles || [];
       if (onUpdateProfiles && remoteAccounts.length > 0) {
-        onUpdateProfiles(remoteAccounts);
+        // 头像按各客户端本地保留：云端账号按 id/名称/地址匹配本地，沿用本地头像
+        const merged = remoteAccounts.map(rAcc => {
+          const local = profiles.find(p =>
+            p.id === rAcc.id ||
+            (p.name && rAcc.name && p.name === rAcc.name) ||
+            (p.webDavUrl && rAcc.webDavUrl && p.webDavUrl === rAcc.webDavUrl) ||
+            (p.endpoint && rAcc.endpoint && p.endpoint === rAcc.endpoint)
+          );
+          return local
+            ? { ...rAcc, avatar: local.avatar || '', avatarUrl: local.avatar || local.avatarUrl || '' }
+            : { ...rAcc, avatar: '', avatarUrl: '' };
+        });
+        onUpdateProfiles(merged);
       }
       if (res.content.aiConfig && setAiConfig) {
         saveAiConfig(res.content.aiConfig);
@@ -322,11 +334,8 @@ export default function OneYesSyncTab({
         app: 'cloudchat',
         version: 1,
         updatedAt: Date.now(),
-        accounts: profiles.map(p => ({
-          ...p,
-          avatarUrl: p.avatarUrl || p.avatar || '',
-          avatar: p.avatar || p.avatarUrl || ''
-        })),
+        // 头像为客户端本地设置，不上传云端
+        accounts: profiles.map(p => ({ ...p, avatarUrl: '', avatar: '' })),
         aiConfig
       };
 

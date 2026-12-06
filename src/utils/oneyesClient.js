@@ -11,6 +11,17 @@ const ITERATIONS = 100000;
 const KEY_LEN_BITS = 256;
 const APP_NAME = 'cloudchat';
 
+// 头像是每个客户端的本地个性化设置，不参与 OneYes 配置同步：
+// - 推送云端时清除头像，避免某个客户端推送后把所有客户端的头像统一成同一个。
+// - 拉取/合并云端配置时保留本地头像，避免覆盖各客户端自己的头像。
+// Web/Desktop 的 profile 使用 avatar 字段（文件名/dataURL），avatarUrl 仅为同步兼容字段。
+const stripAvatar = (p) => ({ ...p, avatar: '', avatarUrl: '' });
+const keepLocalAvatar = (remote, local) => ({
+  ...remote,
+  avatar: local?.avatar || '',
+  avatarUrl: local?.avatar || local?.avatarUrl || ''
+});
+
 const LS_KEYS = {
   SERVER_URL: 'cloudchat_oneyes_server_url',
   EMAIL: 'cloudchat_oneyes_email',
@@ -317,11 +328,8 @@ export async function syncConfig({
       app: 'cloudchat',
       version: 1,
       updatedAt: Date.now(),
-      accounts: localProfiles.map(p => ({
-        ...p,
-        avatarUrl: p.avatarUrl || p.avatar || '',
-        avatar: p.avatar || p.avatarUrl || ''
-      })),
+      // 头像为客户端本地设置，不上传云端
+      accounts: localProfiles.map(stripAvatar),
       categories: localCategories,
       aiConfig: localAiConfig
     };
@@ -342,27 +350,26 @@ export async function syncConfig({
   const mergedProfiles = [...localProfiles];
 
   remoteAccounts.forEach(rAcc => {
-    // 确保 avatar 和 avatarUrl 双向兼容
-    const normalizedRemote = {
-      ...rAcc,
-      avatar: rAcc.avatar || rAcc.avatarUrl || '',
-      avatarUrl: rAcc.avatarUrl || rAcc.avatar || ''
-    };
+    // 云端头像不带入：头像按各客户端本地保留
+    const safeRemote = stripAvatar(rAcc);
 
     const idx = mergedProfiles.findIndex(p =>
-      p.id === normalizedRemote.id ||
-      (p.name && p.name === normalizedRemote.name) ||
-      (p.webDavUrl && p.webDavUrl === normalizedRemote.webDavUrl) ||
-      (p.endpoint && p.endpoint === normalizedRemote.endpoint)
+      p.id === safeRemote.id ||
+      (p.name && p.name === safeRemote.name) ||
+      (p.webDavUrl && p.webDavUrl === safeRemote.webDavUrl) ||
+      (p.endpoint && p.endpoint === safeRemote.endpoint)
     );
 
     if (idx >= 0) {
       if (mergeStrategy === 'remote_first') {
-        const localId = mergedProfiles[idx].id;
-        mergedProfiles[idx] = { ...normalizedRemote, id: localId };
+        const localProfile = mergedProfiles[idx];
+        // 云端覆盖其它字段，但保留本地头像与本地主键
+        mergedProfiles[idx] = keepLocalAvatar(safeRemote, localProfile);
+        mergedProfiles[idx].id = localProfile.id;
       }
     } else {
-      mergedProfiles.push(normalizedRemote);
+      // 云端新增项也不带头像，由客户端自行设置
+      mergedProfiles.push(safeRemote);
     }
   });
 
@@ -398,11 +405,8 @@ export async function syncConfig({
       app: 'cloudchat',
       version: 1,
       updatedAt: Date.now(),
-      accounts: mergedProfiles.map(p => ({
-        ...p,
-        avatarUrl: p.avatarUrl || p.avatar || '',
-        avatar: p.avatar || p.avatarUrl || ''
-      })),
+      // 头像为客户端本地设置，不上传云端
+      accounts: mergedProfiles.map(stripAvatar),
       categories: mergedCategories,
       aiConfig: mergedAiConfig
     };
@@ -440,7 +444,7 @@ const ACCOUNT_COMPARE_FIELDS = [
   { key: 'secretKey', label: 'S3 SecretKey', isSecret: true },
   { key: 'diaryBaseUrl', label: '日记根地址' },
   { key: 'shareBaseUrl', label: '分享根地址' },
-  { key: 'avatar', label: '头像', customCompare: (l, r) => (l.avatar || l.avatarUrl || '') === (r.avatar || r.avatarUrl || '') },
+  // 头像为各客户端本地设置，不参与对比与同步
   { key: 'messageTemplate', label: '消息模板' }
 ];
 
@@ -476,11 +480,8 @@ export function diffConfigs({
   // 1. 遍历云端账户，比对本地对应项
   remoteAccounts.forEach((rAcc, rIdx) => {
     const rKey = rAcc.id || `remote_${rIdx}`;
-    const normRemote = {
-      ...rAcc,
-      avatar: rAcc.avatar || rAcc.avatarUrl || '',
-      avatarUrl: rAcc.avatarUrl || rAcc.avatar || ''
-    };
+    // 头像按各客户端本地保留，不纳入对比
+    const normRemote = stripAvatar(rAcc);
 
     const lIdx = localProfiles.findIndex((lAcc, idx) => {
       if (matchedLocalIndices.has(idx)) return false;
@@ -513,8 +514,8 @@ export function diffConfigs({
           : String(lAcc[f.key] || '').trim() === String(normRemote[f.key] || '').trim();
 
         if (!isSame) {
-          const lVal = lAcc[f.key] || (f.key === 'avatar' ? (lAcc.avatarUrl || '') : '');
-          const rVal = normRemote[f.key] || (f.key === 'avatar' ? (normRemote.avatarUrl || '') : '');
+          const lVal = lAcc[f.key] || '';
+          const rVal = normRemote[f.key] || '';
           changes.push({
             field: f.key,
             label: f.label,
@@ -650,18 +651,21 @@ export function applySelectedDiff({
     if (!item.remote) return; // 只能取云端存在的条目
 
     if (item.status === 'REMOTE_NEW') {
-      mergedProfiles.push(item.remote);
+      // 云端新增项不带头像
+      mergedProfiles.push(stripAvatar(item.remote));
       appliedCount++;
     } else if (item.status === 'MODIFIED' || item.status === 'IDENTICAL') {
       const idx = mergedProfiles.findIndex(p => p.id === item.matchedLocalId || p.id === item.key);
       if (idx >= 0) {
+        const localProfile = mergedProfiles[idx];
+        // 保留本地主键与本地头像
         mergedProfiles[idx] = {
-          ...item.remote,
-          id: mergedProfiles[idx].id // 保留本地主键
+          ...keepLocalAvatar(item.remote, localProfile),
+          id: localProfile.id
         };
         appliedCount++;
       } else {
-        mergedProfiles.push(item.remote);
+        mergedProfiles.push(stripAvatar(item.remote));
         appliedCount++;
       }
     }
