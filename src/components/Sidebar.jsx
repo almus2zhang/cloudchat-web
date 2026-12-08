@@ -37,18 +37,22 @@ export default function Sidebar({
 
   React.useEffect(() => {
     const raw = currentProfile?.avatar;
+    const localBackup = currentProfile?.avatarDataUrl || null;
     if (!raw) {
-      setAvatarUrl(null);
+      setAvatarUrl(localBackup);
       return;
     }
     if (raw.startsWith('data:') || raw.startsWith('https://') || raw.startsWith('http://')) {
       setAvatarUrl(raw);
     } else if (resolveAvatarUrl) {
+      let cancelled = false;
+      setAvatarUrl(prev => (localBackup ? localBackup : null));
       resolveAvatarUrl(raw).then(url => {
-        if (url) setAvatarUrl(url);
+        if (!cancelled && url) setAvatarUrl(url);
       });
+      return () => { cancelled = true; };
     }
-  }, [currentProfile?.avatar, resolveAvatarUrl]);
+  }, [currentProfile?.id, currentProfile?.avatar, currentProfile?.avatarDataUrl, statusDotClass, resolveAvatarUrl]);
 
   return (
     <>

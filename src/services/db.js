@@ -62,6 +62,35 @@ export function clearAllCache() {
         }
     });
 }
+
+// 清理附件媒体缓存，但保留所有已缓存的真实头像 (avatar_*) 以及其他配置账号的本地消息记录
+export function clearMediaCacheKeepAvatars(targetProfileId = null) {
+    return new Promise((resolve) => {
+        if (!db) return resolve();
+        try {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            const req = store.openKeyCursor ? store.openKeyCursor() : store.openCursor();
+            req.onsuccess = (e) => {
+                const cursor = e.target.result;
+                if (cursor) {
+                    const key = String(cursor.key || '');
+                    const isAvatar = key.startsWith('avatar_');
+                    const isOtherHistory = key.startsWith('history_array_') && (!targetProfileId || key !== `history_array_${targetProfileId}`);
+                    if (!isAvatar && !isOtherHistory) {
+                        store.delete(cursor.key);
+                    }
+                    cursor.continue();
+                }
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+        } catch (e) {
+            console.warn('Failed to selectively clear IndexedDB cache:', e);
+            resolve();
+        }
+    });
+}
 export function deleteCachedFile(id) {
     return new Promise((resolve) => {
         if (!db) return resolve();

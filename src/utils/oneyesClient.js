@@ -15,11 +15,12 @@ const APP_NAME = 'cloudchat';
 // - 推送云端时清除头像，避免某个客户端推送后把所有客户端的头像统一成同一个。
 // - 拉取/合并云端配置时保留本地头像，避免覆盖各客户端自己的头像。
 // Web/Desktop 的 profile 使用 avatar 字段（文件名/dataURL），avatarUrl 仅为同步兼容字段。
-const stripAvatar = (p) => ({ ...p, avatar: '', avatarUrl: '' });
+const stripAvatar = (p) => ({ ...p, avatar: '', avatarUrl: '', avatarDataUrl: '' });
 const keepLocalAvatar = (remote, local) => ({
   ...remote,
   avatar: local?.avatar || '',
-  avatarUrl: local?.avatar || local?.avatarUrl || ''
+  avatarUrl: local?.avatar || local?.avatarUrl || '',
+  avatarDataUrl: local?.avatarDataUrl || ''
 });
 
 const LS_KEYS = {

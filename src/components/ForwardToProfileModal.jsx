@@ -78,11 +78,16 @@ export default function ForwardToProfileModal({
                     <div className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold shrink-0 ${
                       isSelected ? 'bg-purple-500 text-white' : 'bg-bgSecondary text-textSecondary border border-borderColor'
                     }`}>
-                      {p.avatar ? (
-                        <img src={p.avatar} alt="" className="w-full h-full rounded-full object-cover" />
-                      ) : (
-                        displayName.charAt(0).toUpperCase()
-                      )}
+                      {(() => {
+                        const directAvatar = p.avatarDataUrl ||
+                          (typeof window !== 'undefined' && p.avatar && window.__cachedAvatarUrls?.[p.avatar]) ||
+                          (typeof p.avatar === 'string' && (p.avatar.startsWith('data:') || p.avatar.startsWith('blob:') || p.avatar.startsWith('http')) ? p.avatar : null);
+                        return directAvatar ? (
+                          <img src={directAvatar} alt="" className="w-full h-full rounded-full object-cover" />
+                        ) : (
+                          displayName.charAt(0).toUpperCase()
+                        );
+                      })()}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">

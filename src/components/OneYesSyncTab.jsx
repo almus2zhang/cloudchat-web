@@ -282,8 +282,8 @@ export default function OneYesSyncTab({
             (p.endpoint && rAcc.endpoint && p.endpoint === rAcc.endpoint)
           );
           return local
-            ? { ...rAcc, avatar: local.avatar || '', avatarUrl: local.avatar || local.avatarUrl || '' }
-            : { ...rAcc, avatar: '', avatarUrl: '' };
+            ? { ...rAcc, avatar: local.avatar || '', avatarUrl: local.avatar || local.avatarUrl || '', avatarDataUrl: local.avatarDataUrl || '' }
+            : { ...rAcc, avatar: '', avatarUrl: '', avatarDataUrl: '' };
         });
         onUpdateProfiles(merged);
       }
@@ -335,7 +335,7 @@ export default function OneYesSyncTab({
         version: 1,
         updatedAt: Date.now(),
         // 头像为客户端本地设置，不上传云端
-        accounts: profiles.map(p => ({ ...p, avatarUrl: '', avatar: '' })),
+        accounts: profiles.map(p => ({ ...p, avatarUrl: '', avatar: '', avatarDataUrl: '' })),
         aiConfig
       };
 

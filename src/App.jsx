@@ -15,30 +15,41 @@ import ForwardProgressModal from './components/ForwardProgressModal';
 import OtaUpdateModal from './components/OtaUpdateModal';
 import { checkDesktopUpdate, APP_VERSION, getIgnoredDesktopVersion, compareVersions } from './services/otaService';
 import { StorageClient, checkWebLanStatus } from './services/storage';
-import { initDB, cacheFile, getCachedFile, clearAllCache, deleteCachedFile } from './services/db';
-import { generateInitialAvatarBlob } from './utils/avatar';
+import { initDB, cacheFile, getCachedFile, clearMediaCacheKeepAvatars, deleteCachedFile } from './services/db';
 import { getMimeType, isImageFile, isVideoFile, isAudioFile, getMessageType, ensureProperFile } from './utils/mimeUtils';
 
 // Global media URL lookup cache
 const cachedMediaUrls = {};
 // Global avatar URL lookup cache (filename -> blob URL)
 const cachedAvatarUrls = {};
-// Persistent tracker: avatars that are locally-generated fallbacks (NOT real server files).
-// Stored in localStorage so it survives page refresh.
+// In-flight avatar download deduplication map (filename -> Promise<string|null>)
+const inflightAvatarPromises = {};
 const LS_GENERATED_AVATARS_KEY = 'cloudchat_generated_avatar_keys';
-const generatedAvatarKeys = {
-  _set: null,
-  _load() {
-    if (!this._set) {
-      try { this._set = new Set(JSON.parse(localStorage.getItem(LS_GENERATED_AVATARS_KEY) || '[]')); }
-      catch { this._set = new Set(); }
-    }
-    return this._set;
-  },
-  has(key) { return this._load().has(key); },
-  add(key) { this._load().add(key); try { localStorage.setItem(LS_GENERATED_AVATARS_KEY, JSON.stringify([...this._set])); } catch {} },
-  delete(key) { this._load().delete(key); try { localStorage.setItem(LS_GENERATED_AVATARS_KEY, JSON.stringify([...this._set])); } catch {} },
-};
+
+// Validate image binary header magic bytes so error HTML/empty responses are never cached as avatars
+async function isValidImageBlob(blob) {
+  if (!blob || !(blob instanceof Blob) || blob.size < 24) return false;
+  try {
+    const headerBuf = await blob.slice(0, 64).arrayBuffer();
+    const bytes = new Uint8Array(headerBuf);
+    // JPEG: FF D8 FF
+    if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return true;
+    // PNG: 89 50 4E 47
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return true;
+    // GIF: 47 49 46 38
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return true;
+    // WebP: RIFF....WEBP
+    if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return true;
+    // BMP: 42 4D
+    if (bytes[0] === 0x42 && bytes[1] === 0x4D) return true;
+    // SVG XML snippet (must not be <!DOCTYPE html / <html)
+    const headStr = new TextDecoder('utf-8').decode(bytes).trim().toLowerCase();
+    if (headStr.startsWith('<svg') || (headStr.startsWith('<?xml') && !headStr.includes('<html'))) return true;
+  } catch (_) {}
+  return false;
+}
+
 if (typeof window !== 'undefined') {
   window.__cachedAvatarUrls = cachedAvatarUrls;
 }
@@ -193,6 +204,17 @@ export default function App() {
   useEffect(() => {
     const initApp = async () => {
       await initDB();
+
+      // 清理旧版本曾被本地生成假头像污染过的 IndexedDB 缓存键，使其能从服务器重新拉取真头像
+      try {
+        const legacyGenerated = JSON.parse(localStorage.getItem(LS_GENERATED_AVATARS_KEY) || '[]');
+        if (Array.isArray(legacyGenerated) && legacyGenerated.length > 0) {
+          for (const key of legacyGenerated) {
+            await deleteCachedFile(`avatar_${key}`);
+          }
+          localStorage.removeItem(LS_GENERATED_AVATARS_KEY);
+        }
+      } catch (_) {}
       
       const rawProfiles = localStorage.getItem('cloudchat_web_profiles');
       let loadedProfiles = [];
@@ -390,82 +412,92 @@ export default function App() {
   };
 
   // 2b. Resolve avatar filename -> blob URL via downloadFile (avoids WebDAV auth popups)
+  // 绝不在下载失败或 404 时生成假首字母图片写入 IndexedDB 或反向上传覆盖服务器！
   const resolveAvatarUrl = async (avatarFilename) => {
     if (!avatarFilename || typeof avatarFilename !== 'string') return null;
     if (avatarFilename.startsWith('content://') || avatarFilename.startsWith('file://')) return null;
     if (avatarFilename.startsWith('data:') || avatarFilename.startsWith('https://') || avatarFilename.startsWith('http://')) return avatarFilename;
 
-    const isGenerated = generatedAvatarKeys.has(avatarFilename);
-
-    // Return cached memory URL only for real (non-generated) avatars
-    if (cachedAvatarUrls[avatarFilename] && !isGenerated) {
+    if (cachedAvatarUrls[avatarFilename]) {
       return cachedAvatarUrls[avatarFilename];
     }
 
-    // Check IndexedDB only if NOT marked as a generated fallback
-    // (generated fallbacks are intentionally NOT stored in IndexedDB to avoid pollution)
-    if (!isGenerated) {
+    if (inflightAvatarPromises[avatarFilename]) {
+      return inflightAvatarPromises[avatarFilename];
+    }
+
+    const task = (async () => {
+      // 1. Check IndexedDB persistent cache (validate image magic header)
       try {
         const cachedBlob = await getCachedFile(`avatar_${avatarFilename}`);
         if (cachedBlob) {
-          const url = URL.createObjectURL(cachedBlob);
-          cachedAvatarUrls[avatarFilename] = url;
-          return url;
+          if (await isValidImageBlob(cachedBlob)) {
+            const url = URL.createObjectURL(cachedBlob);
+            cachedAvatarUrls[avatarFilename] = url;
+            return url;
+          } else {
+            await deleteCachedFile(`avatar_${avatarFilename}`).catch(() => {});
+          }
         }
       } catch (e) {
         console.warn('[Avatar] IndexedDB lookup warning:', e);
       }
-    }
 
-    // Try to download from server
-    const client = activeClientRef.current;
-    if (!client) {
-      // No client yet - return existing memory URL if any (may be generated, better than nothing)
-      return cachedAvatarUrls[avatarFilename] || null;
-    }
+      // 2. Try to download real avatar from server
+      const client = activeClientRef.current;
+      if (client) {
+        try {
+          const blob = await client.downloadFile(avatarFilename);
+          if (await isValidImageBlob(blob)) {
+            cacheFile(`avatar_${avatarFilename}`, blob);
+            const url = URL.createObjectURL(blob);
+            cachedAvatarUrls[avatarFilename] = url;
 
-    try {
-      const blob = await client.downloadFile(avatarFilename);
-      if (blob && blob.size > 0) {
-        // Real avatar from server: clear generated marker, store in IndexedDB
-        generatedAvatarKeys.delete(avatarFilename);
-        cacheFile(`avatar_${avatarFilename}`, blob);
-        const url = URL.createObjectURL(blob);
-        cachedAvatarUrls[avatarFilename] = url;
-        return url;
-      }
-    } catch (e) {
-      const errMsg = e?.message || String(e);
-      const is404 = errMsg.includes('404');
-      console.warn(`[Avatar] fetch failed [${is404 ? '404' : 'network-err'}]:`, avatarFilename);
+            // 如果拉取到的正是当前账号自己的真实头像且本地尚无 avatarDataUrl 备份，自动建立离线备份
+            const curProf = currentProfileRef.current;
+            if (curProf && curProf.avatar === avatarFilename && !curProf.avatarDataUrl) {
+              try {
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                  const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+                  if (dataUrl && dataUrl.startsWith('data:image/')) {
+                    setProfiles(prev => {
+                      const next = prev.map(p => (p.id === curProf.id && p.avatar === avatarFilename && !p.avatarDataUrl) ? { ...p, avatarDataUrl: dataUrl } : p);
+                      try { localStorage.setItem('cloudchat_web_profiles', JSON.stringify(next)); } catch (_) {}
+                      return next;
+                    });
+                  }
+                };
+                reader.readAsDataURL(blob);
+              } catch (_) {}
+            }
 
-      try {
-        const fallbackName = avatarFilename.replace(/^avatar_*/, '').replace(/\.jpg$/, '') || 'User';
-        const fallbackBlob = await generateInitialAvatarBlob(fallbackName);
-        if (fallbackBlob) {
-          const url = URL.createObjectURL(fallbackBlob);
-          cachedAvatarUrls[avatarFilename] = url;
-
-          if (is404) {
-            // 文件确实不存在 (404): 缓存并上传补全
-            cacheFile(`avatar_${avatarFilename}`, fallbackBlob);
-            client.uploadFile(fallbackBlob, avatarFilename, 'image/jpeg').catch(err =>
-              console.warn('[Avatar] fallback upload warning:', err));
-          } else {
-            // 网络错误: 仅内存缓存，标记为本地生成，不写 IndexedDB 不上传服务器
-            // 确保旧的污染 IndexedDB 缓存被清除
-            generatedAvatarKeys.add(avatarFilename);
-            deleteCachedFile(`avatar_${avatarFilename}`).catch(() => {});
-            console.info('[Avatar] local-only generated (will retry server next call):', avatarFilename);
+            return url;
           }
-          return url;
+        } catch (e) {
+          console.warn('[Avatar] fetch failed (will fallback visually without overwriting):', avatarFilename, e?.message || e);
         }
-      } catch (genErr) {
-        console.warn('[Avatar] fallback generation error:', genErr);
       }
-    }
 
-    return cachedAvatarUrls[avatarFilename] || null;
+      // 3. 若网络暂不可用，检查本地 profiles 中是否有该头像的离线真实备份
+      const matchedProfile = (profiles || []).find(p => p.avatar === avatarFilename && p.avatarDataUrl);
+      if (matchedProfile?.avatarDataUrl) {
+        return matchedProfile.avatarDataUrl;
+      }
+      if (currentProfileRef.current?.avatar === avatarFilename && currentProfileRef.current?.avatarDataUrl) {
+        return currentProfileRef.current.avatarDataUrl;
+      }
+
+      // 返回 null 交由 UI 组件使用真实用户名纯视觉渲染首字母 SVG，后续连通后可自动重试下载真头像
+      return null;
+    })();
+
+    inflightAvatarPromises[avatarFilename] = task;
+    try {
+      return await task;
+    } finally {
+      delete inflightAvatarPromises[avatarFilename];
+    }
   };
 
   const resolveTextMessageUrl = async (msg) => {
@@ -2194,15 +2226,18 @@ export default function App() {
   };
 
   const handleSaveProfile = (profile) => {
-    const oldProfile = currentProfile;
+    const oldProfile = (profiles || []).find(p => p.id === profile.id) || null;
     // 修改服务器地址(webDavUrl/endpoint)、用户名(webDavUser)、密码(webDavPassword)不算改变存储路径，保留本地缓存
-    // 仅当用户存储路径(saveDir)或服务器前缀(serverPath)更改时，才算更改配置（丢弃本地缓存并从云端重新拉取）
-    const isLocationChanged = !oldProfile || 
-      oldProfile.id !== profile.id ||
-      oldProfile.type !== profile.type ||
-      oldProfile.serverPath !== profile.serverPath ||
-      oldProfile.saveDir !== profile.saveDir ||
-      oldProfile.bucket !== profile.bucket;
+    // 仅当同一账号修改了存储路径(saveDir)、服务器前缀(serverPath)或存储类型/桶时，才清理该账号的旧媒体缓存
+    const isSameAccountPathChanged = Boolean(
+      oldProfile && (
+        oldProfile.type !== profile.type ||
+        oldProfile.serverPath !== profile.serverPath ||
+        oldProfile.saveDir !== profile.saveDir ||
+        oldProfile.bucket !== profile.bucket
+      )
+    );
+    const isSwitchingOrNew = !currentProfile || currentProfile.id !== profile.id;
 
     const exists = profiles.some(p => p.id === profile.id);
     let updated;
@@ -2217,44 +2252,78 @@ export default function App() {
     localStorage.setItem('cloudchat_web_active_profile_id', profile.id);
 
     // Update active storage client & refs immediately
-    activeClientRef.current = StorageClient.create(profile);
+    const client = StorageClient.create(profile);
+    activeClientRef.current = client;
     currentProfileRef.current = profile;
 
-    if (isLocationChanged) {
+    if (isSameAccountPathChanged) {
       setMessages([]);
       cacheFile(`history_array_${profile.id}`, []);
-      clearAllCache(); // 清空 IndexedDB 中所有文件缓存（附件、头像等）
+      // 仅清理媒体缓存，绝不误删 IndexedDB 中已保存的真实头像 (avatar_*) 与其他账号消息记录
+      clearMediaCacheKeepAvatars(profile.id);
       lastKnownCloudIndexTimeRef.current = 0;
       shardTimestampsRef.current = {};
-      legacyHistoryMissingRef.current = false; // 重置 legacy 标志以便重新检测新路径
+      legacyHistoryMissingRef.current = false;
+    } else if (isSwitchingOrNew) {
+      lastKnownCloudIndexTimeRef.current = 0;
+      shardTimestampsRef.current = {};
+      legacyHistoryMissingRef.current = false;
+    }
 
-      // 路径更改：校验并补发头像文件到新服务器路径
-      if (profile.avatar) {
-        const client = activeClientRef.current;
-        const avatarName = profile.avatar;
-        const username = profile.username || 'User';
-        (async () => {
-          try {
-            if (typeof client.ensureDirectoriesExist === 'function') {
-              await client.ensureDirectoriesExist();
-            }
-            const avatarTime = await client.getLastModified(avatarName);
-            if (avatarTime === 0) {
-              let avatarBlob = await getCachedFile(`avatar_${avatarName}`);
-              if (!avatarBlob) {
-                avatarBlob = await generateInitialAvatarBlob(username);
+    // 校验并同步真实头像文件到服务器路径（仅当本地持有真实有效图片且服务器明确不存在该文件时才补传，绝不生成假首字母图覆盖！）
+    if (profile.avatar && (profile.avatar.startsWith('avatar_') || profile.avatar.startsWith('avatar____'))) {
+      const avatarName = profile.avatar;
+      (async () => {
+        try {
+          let localRealBlob = await getCachedFile(`avatar_${avatarName}`);
+          if (!(await isValidImageBlob(localRealBlob)) && profile.avatarDataUrl) {
+            try {
+              const res = await fetch(profile.avatarDataUrl);
+              const b = await res.blob();
+              if (await isValidImageBlob(b)) {
+                localRealBlob = b;
+                cacheFile(`avatar_${avatarName}`, b);
               }
-              if (avatarBlob) {
-                await client.uploadFile(avatarBlob, avatarName, 'image/jpeg');
-                cacheFile(`avatar_${avatarName}`, avatarBlob);
-                console.log('[Profile] Avatar auto uploaded to new path:', avatarName);
-              }
-            }
-          } catch (e) {
-            console.warn('[Profile] Failed to check/re-upload avatar on path change:', e);
+            } catch (_) {}
           }
-        })();
-      }
+
+          if (!(await isValidImageBlob(localRealBlob))) {
+            // 本地没有真实头像原图时绝不生成假图上传，尝试从服务器拉取缓存即可
+            await resolveAvatarUrl(avatarName);
+            return;
+          }
+
+          // 检查服务器上是否已存在有效的同名头像
+          let serverHasValid = false;
+          try {
+            const remoteBlob = await client.downloadFile(avatarName);
+            if (await isValidImageBlob(remoteBlob)) {
+              serverHasValid = true;
+            }
+          } catch (dlErr) {
+            const msg = String(dlErr?.message || dlErr || '');
+            // 仅在明确 404 或服务器可连通且 getLastModified === 0 时补传本地真实头像
+            const is404 = /\b404\b/.test(msg);
+            let confirmedMissing = is404;
+            if (!confirmedMissing) {
+              const lm = await client.getLastModified(avatarName).catch(() => -1);
+              if (lm === 0) {
+                const testRes = await client.testConnection().catch(() => null);
+                if (testRes?.success) confirmedMissing = true;
+              }
+            }
+            if (confirmedMissing && !serverHasValid) {
+              if (typeof client.ensureDirectoriesExist === 'function') {
+                await client.ensureDirectoriesExist().catch(() => {});
+              }
+              await client.uploadFile(localRealBlob, avatarName, 'image/jpeg');
+              console.log('[Profile] Real local avatar synced to server path:', avatarName);
+            }
+          }
+        } catch (e) {
+          console.warn('[Profile] Failed to check/sync real avatar:', e);
+        }
+      })();
     }
 
     setSettingsOpen(false);

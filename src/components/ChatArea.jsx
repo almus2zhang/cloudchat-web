@@ -182,14 +182,16 @@ export default function ChatArea({
     return () => window.removeEventListener('click', handleGlobalClick);
   }, []);
 
-  // Resolve all unique avatar values in current messages to displayable URLs
+  // Resolve all unique avatar values in current messages & currentProfile to displayable URLs
   useEffect(() => {
     if (!resolveAvatarUrl) return;
     const avatarValues = new Set();
+    if (currentProfile?.avatar) avatarValues.add(currentProfile.avatar);
     messages.forEach(item => {
       if (item.senderAvatar) avatarValues.add(item.senderAvatar);
     });
     avatarValues.forEach(async (av) => {
+      if (avatarBlobUrls[av]) return;
       const resolved = await resolveAvatarUrl(av);
       if (resolved) {
         setAvatarBlobUrls(prev => {
@@ -198,7 +200,7 @@ export default function ChatArea({
         });
       }
     });
-  }, [messages, resolveAvatarUrl]);
+  }, [messages, currentProfile?.avatar, isSyncing, resolveAvatarUrl]);
 
   // Search query state for persistent header search
   const [searchQuery, setSearchQuery] = useState('');
@@ -2133,12 +2135,13 @@ export default function ChatArea({
                   {(() => {
                     const senderName = item.senderName || item.sender || (item.isOutgoing ? (currentProfile?.username || 'Me') : 'User');
                     const fallback = getInitialAvatar(senderName);
-                    const matchesCurrentProfile = currentProfile?.username && 
-                      (item.sender === currentProfile.username || item.senderName === currentProfile.username);
+                    const matchesCurrentProfile = item.isOutgoing || (currentProfile?.username && 
+                      (item.sender === currentProfile.username || item.senderName === currentProfile.username));
                     const rawAvatar = item.senderAvatar || (matchesCurrentProfile ? currentProfile?.avatar : null);
-                    const isSafe = (u) => u && (u.startsWith('data:') || u.startsWith('blob:'));
+                    const isSafe = (u) => u && (u.startsWith('data:') || u.startsWith('blob:') || u.startsWith('https://') || u.startsWith('http://'));
                     const resolvedBlob = rawAvatar && avatarBlobUrls[rawAvatar];
-                    const avatarSrc = resolvedBlob || (isSafe(rawAvatar) ? rawAvatar : fallback);
+                    const localBackup = (rawAvatar && rawAvatar === currentProfile?.avatar) ? currentProfile?.avatarDataUrl : null;
+                    const avatarSrc = resolvedBlob || localBackup || (isSafe(rawAvatar) ? rawAvatar : fallback);
                     const firstLetter = (senderName || 'U').charAt(0).toUpperCase();
 
                     return (

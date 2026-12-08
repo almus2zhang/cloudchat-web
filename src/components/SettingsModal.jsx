@@ -95,18 +95,23 @@ export default function SettingsModal({
 
   useEffect(() => {
     if (!editingProfile?.avatar) {
-      setPreviewUrl(null);
+      setPreviewUrl(editingProfile?.avatarDataUrl || null);
       return;
     }
     const av = editingProfile.avatar;
     if (typeof av === 'string' && (av.startsWith('data:') || av.startsWith('https://') || av.startsWith('http://'))) {
       setPreviewUrl(av);
     } else if (resolveAvatarUrl && typeof av === 'string') {
+      let cancelled = false;
+      if (editingProfile.avatarDataUrl) {
+        setPreviewUrl(editingProfile.avatarDataUrl);
+      }
       resolveAvatarUrl(av).then(url => {
-        if (url) setPreviewUrl(url);
+        if (!cancelled && url) setPreviewUrl(url);
       }).catch(() => {});
+      return () => { cancelled = true; };
     }
-  }, [editingProfile?.avatar, resolveAvatarUrl]);
+  }, [editingProfile?.avatar, editingProfile?.avatarDataUrl, resolveAvatarUrl]);
 
   if (!isOpen) return null;
 
@@ -178,9 +183,18 @@ export default function SettingsModal({
     img.src = objectUrl;
   };
 
+  const blobToDataUrl = (blob) => new Promise((resolve) => {
+    if (!blob) return resolve('');
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(blob);
+  });
+
   const convertAvatarToBlob = async (src) => {
     if (!src || typeof src !== 'string') return null;
-    if (src.startsWith('data:')) {
+    // SVG data URL 必须经 Canvas 光栅化为标准 JPEG，避免把 SVG 文本存成 .jpg 导致 Android 无法解码
+    if (src.startsWith('data:') && !src.startsWith('data:image/svg')) {
       try {
         const res = await fetch(src);
         return await res.blob();
@@ -198,9 +212,9 @@ export default function SettingsModal({
           canvas.width = MAX;
           canvas.height = MAX;
           const ctx = canvas.getContext('2d');
-          const side = Math.min(img.width, img.height);
-          const sx = (img.width - side) / 2;
-          const sy = (img.height - side) / 2;
+          const side = Math.min(img.width || MAX, img.height || MAX);
+          const sx = ((img.width || MAX) - side) / 2;
+          const sy = ((img.height || MAX) - side) / 2;
           ctx.drawImage(img, sx, sy, side, side, 0, 0, MAX, MAX);
           canvas.toBlob((blob) => {
             if (blob) resolve(blob);
@@ -233,22 +247,42 @@ export default function SettingsModal({
     const rawAvatar = typeof editingProfile.avatar === 'string' ? editingProfile.avatar : '';
     const isRemoteFilename = rawAvatar.startsWith('avatar_') || rawAvatar.startsWith('avatar____');
 
-    if (!isRemoteFilename && rawAvatar && storageClient) {
+    if (!isRemoteFilename && rawAvatar) {
       try {
         setIsUploadingAvatar(true);
         const avatarFileName = `avatar____${Date.now()}.jpg`;
         const blob = await convertAvatarToBlob(rawAvatar);
         
-        if (blob) {
-          await storageClient.uploadFile(blob, avatarFileName, 'image/jpeg');
+        if (blob && blob.size > 0) {
+          const dataUrlBackup = rawAvatar.startsWith('data:image/jpeg')
+            ? rawAvatar
+            : await blobToDataUrl(blob);
+
+          // 1. 先持久化写入本地 IndexedDB 缓存与 profile 本地备份，确保即使弱网/断网也绝不丢失
           cacheFile(`avatar_${avatarFileName}`, blob);
           if (window.__cachedAvatarUrls) {
             window.__cachedAvatarUrls[avatarFileName] = URL.createObjectURL(blob);
           }
           profileToSave.avatar = avatarFileName;
+          if (dataUrlBackup) {
+            profileToSave.avatarDataUrl = dataUrlBackup;
+          }
+
+          // 2. 使用当前正在保存的 profile 创建目标存储客户端（而非旧账号的 storageClient）上传头像
+          try {
+            const targetClient = StorageClient.create(profileToSave);
+            if (targetClient) {
+              if (typeof targetClient.ensureDirectoriesExist === 'function') {
+                await targetClient.ensureDirectoriesExist().catch(() => {});
+              }
+              await targetClient.uploadFile(blob, avatarFileName, 'image/jpeg');
+            }
+          } catch (uploadErr) {
+            console.warn('Avatar saved locally, remote upload deferred:', uploadErr);
+          }
         }
       } catch (err) {
-        console.warn('Avatar upload to WebDAV warning:', err);
+        console.warn('Avatar processing warning:', err);
       } finally {
         setIsUploadingAvatar(false);
       }
