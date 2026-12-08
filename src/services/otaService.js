@@ -39,7 +39,8 @@ export async function checkDesktopUpdate(currentVersion = APP_VERSION) {
       console.warn('OTA check non-ok HTTP status:', res.status);
       return null;
     }
-    const data = await res.json();
+    const rawText = await res.text();
+    const data = JSON.parse(rawText.replace(/^\uFEFF/, ''));
     const desktop = data.desktop;
     if (!desktop || !desktop.version || !desktop.downloadUrl) return null;
 
@@ -59,7 +60,8 @@ export async function fetchFullVersionManifest() {
       cache: 'no-store'
     });
     if (!res.ok) return null;
-    return await res.json();
+    const rawText = await res.text();
+    return JSON.parse(rawText.replace(/^\uFEFF/, ''));
   } catch (err) {
     console.warn('Fetch manifest error:', err);
     return null;
