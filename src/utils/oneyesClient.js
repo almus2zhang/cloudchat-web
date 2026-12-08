@@ -11,13 +11,31 @@ const ITERATIONS = 100000;
 const KEY_LEN_BITS = 256;
 const APP_NAME = 'cloudchat';
 
-// 头像是每个客户端的本地个性化设置，不参与 OneYes 配置同步：
-// - 推送云端时清除头像，避免某个客户端推送后把所有客户端的头像统一成同一个。
-// - 拉取/合并云端配置时保留本地头像，避免覆盖各客户端自己的头像。
-// Web/Desktop 的 profile 使用 avatar 字段（文件名/dataURL），avatarUrl 仅为同步兼容字段。
-const stripAvatar = (p) => ({ ...p, avatar: '', avatarUrl: '', avatarDataUrl: '' });
-const keepLocalAvatar = (remote, local) => ({
+// 用户昵称 (username) 与头像 (avatar) 均为每个客户端的本地个性化设置，不参与 OneYes 配置同步与差异对比：
+// - 推送云端时清空 username 与 avatar，避免某个客户端推送后把所有设备的昵称与头像统一成同一个。
+// - 拉取/合并本地已有配置时原样保留本地 username 与本地头像。
+// - 云端新增配置落地本地时赋予当前客户端默认昵称（桌面端 Desktop / 网页端 WebUser），不沿用云端旧昵称。
+const getDefaultLocalUsername = () => {
+  const isTauri = typeof window !== 'undefined' && !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
+  return isTauri ? 'Desktop' : 'WebUser';
+};
+
+export const stripLocalPersonalFields = (p) => ({
+  ...p,
+  username: '',
+  avatar: '',
+  avatarUrl: '',
+  avatarDataUrl: ''
+});
+
+export const initNewRemoteAccountForLocal = (remote) => ({
+  ...stripLocalPersonalFields(remote),
+  username: getDefaultLocalUsername()
+});
+
+export const keepLocalPersonalFields = (remote, local) => ({
   ...remote,
+  username: local?.username || getDefaultLocalUsername(),
   avatar: local?.avatar || '',
   avatarUrl: local?.avatar || local?.avatarUrl || '',
   avatarDataUrl: local?.avatarDataUrl || ''
@@ -329,8 +347,8 @@ export async function syncConfig({
       app: 'cloudchat',
       version: 1,
       updatedAt: Date.now(),
-      // 头像为客户端本地设置，不上传云端
-      accounts: localProfiles.map(stripAvatar),
+      // 用户昵称与头像均为客户端本地设置，不上传云端
+      accounts: localProfiles.map(stripLocalPersonalFields),
       categories: localCategories,
       aiConfig: localAiConfig
     };
@@ -351,8 +369,8 @@ export async function syncConfig({
   const mergedProfiles = [...localProfiles];
 
   remoteAccounts.forEach(rAcc => {
-    // 云端头像不带入：头像按各客户端本地保留
-    const safeRemote = stripAvatar(rAcc);
+    // 云端昵称与头像不带入：均按各客户端本地保留
+    const safeRemote = stripLocalPersonalFields(rAcc);
 
     const idx = mergedProfiles.findIndex(p =>
       p.id === safeRemote.id ||
@@ -364,13 +382,13 @@ export async function syncConfig({
     if (idx >= 0) {
       if (mergeStrategy === 'remote_first') {
         const localProfile = mergedProfiles[idx];
-        // 云端覆盖其它字段，但保留本地头像与本地主键
-        mergedProfiles[idx] = keepLocalAvatar(safeRemote, localProfile);
+        // 云端覆盖其它字段，但保留本地昵称、本地头像与本地主键
+        mergedProfiles[idx] = keepLocalPersonalFields(safeRemote, localProfile);
         mergedProfiles[idx].id = localProfile.id;
       }
     } else {
-      // 云端新增项也不带头像，由客户端自行设置
-      mergedProfiles.push(safeRemote);
+      // 云端新增项赋予本机默认昵称且不带头像
+      mergedProfiles.push(initNewRemoteAccountForLocal(safeRemote));
     }
   });
 
@@ -406,8 +424,8 @@ export async function syncConfig({
       app: 'cloudchat',
       version: 1,
       updatedAt: Date.now(),
-      // 头像为客户端本地设置，不上传云端
-      accounts: mergedProfiles.map(stripAvatar),
+      // 用户昵称与头像均为客户端本地设置，不上传云端
+      accounts: mergedProfiles.map(stripLocalPersonalFields),
       categories: mergedCategories,
       aiConfig: mergedAiConfig
     };
@@ -432,7 +450,7 @@ export async function syncConfig({
 const ACCOUNT_COMPARE_FIELDS = [
   { key: 'name', label: '配置名称' },
   { key: 'type', label: '存储类型' },
-  { key: 'username', label: '显示昵称' },
+  // 用户昵称 (username) 与头像 (avatar) 为各客户端本地个性化设置，不参与对比与同步
   { key: 'webDavUrl', label: 'WebDAV 地址' },
   { key: 'webDavUser', label: 'WebDAV 用户' },
   { key: 'webDavPass', label: 'WebDAV 密码', isSecret: true },
@@ -481,8 +499,8 @@ export function diffConfigs({
   // 1. 遍历云端账户，比对本地对应项
   remoteAccounts.forEach((rAcc, rIdx) => {
     const rKey = rAcc.id || `remote_${rIdx}`;
-    // 头像按各客户端本地保留，不纳入对比
-    const normRemote = stripAvatar(rAcc);
+    // 用户昵称与头像按各客户端本地保留，不纳入对比
+    const normRemote = stripLocalPersonalFields(rAcc);
 
     const lIdx = localProfiles.findIndex((lAcc, idx) => {
       if (matchedLocalIndices.has(idx)) return false;
@@ -498,7 +516,7 @@ export function diffConfigs({
       // 云端新增 (本地无)
       accountDiffs.push({
         key: rKey,
-        title: normRemote.name || normRemote.username || normRemote.webDavUrl || normRemote.endpoint || '未命名配置',
+        title: normRemote.name || normRemote.saveDir || normRemote.webDavUrl || normRemote.endpoint || '未命名配置',
         status: 'REMOTE_NEW',
         remote: normRemote,
         local: null,
@@ -530,7 +548,7 @@ export function diffConfigs({
       accountDiffs.push({
         key: rKey,
         matchedLocalId: lAcc.id,
-        title: normRemote.name || lAcc.name || normRemote.username || '未命名配置',
+        title: normRemote.name || lAcc.name || normRemote.saveDir || '未命名配置',
         status: changes.length > 0 ? 'MODIFIED' : 'IDENTICAL',
         remote: normRemote,
         local: lAcc,
@@ -652,21 +670,21 @@ export function applySelectedDiff({
     if (!item.remote) return; // 只能取云端存在的条目
 
     if (item.status === 'REMOTE_NEW') {
-      // 云端新增项不带头像
-      mergedProfiles.push(stripAvatar(item.remote));
+      // 云端新增项赋予本机默认昵称且不带头像
+      mergedProfiles.push(initNewRemoteAccountForLocal(item.remote));
       appliedCount++;
     } else if (item.status === 'MODIFIED' || item.status === 'IDENTICAL') {
       const idx = mergedProfiles.findIndex(p => p.id === item.matchedLocalId || p.id === item.key);
       if (idx >= 0) {
         const localProfile = mergedProfiles[idx];
-        // 保留本地主键与本地头像
+        // 保留本地主键、本地昵称与本地头像
         mergedProfiles[idx] = {
-          ...keepLocalAvatar(item.remote, localProfile),
+          ...keepLocalPersonalFields(item.remote, localProfile),
           id: localProfile.id
         };
         appliedCount++;
       } else {
-        mergedProfiles.push(stripAvatar(item.remote));
+        mergedProfiles.push(initNewRemoteAccountForLocal(item.remote));
         appliedCount++;
       }
     }

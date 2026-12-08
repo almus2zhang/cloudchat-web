@@ -7,7 +7,10 @@ import {
   pushConfig as oneYesPushConfig, 
   syncConfig as oneYesSyncConfig,
   diffConfigs,
-  applySelectedDiff
+  applySelectedDiff,
+  stripLocalPersonalFields,
+  keepLocalPersonalFields,
+  initNewRemoteAccountForLocal
 } from '../utils/oneyesClient';
 import { saveAiConfig } from '../services/aiService';
 
@@ -273,7 +276,7 @@ export default function OneYesSyncTab({
 
       const remoteAccounts = res.content.accounts || res.content.profiles || [];
       if (onUpdateProfiles && remoteAccounts.length > 0) {
-        // 头像按各客户端本地保留：云端账号按 id/名称/地址匹配本地，沿用本地头像
+        // 用户昵称与头像均按各客户端本地保留：云端账号按 id/名称/地址匹配本地，沿用本地昵称与头像
         const merged = remoteAccounts.map(rAcc => {
           const local = profiles.find(p =>
             p.id === rAcc.id ||
@@ -282,8 +285,8 @@ export default function OneYesSyncTab({
             (p.endpoint && rAcc.endpoint && p.endpoint === rAcc.endpoint)
           );
           return local
-            ? { ...rAcc, avatar: local.avatar || '', avatarUrl: local.avatar || local.avatarUrl || '', avatarDataUrl: local.avatarDataUrl || '' }
-            : { ...rAcc, avatar: '', avatarUrl: '', avatarDataUrl: '' };
+            ? { ...keepLocalPersonalFields(rAcc, local), id: local.id }
+            : initNewRemoteAccountForLocal(rAcc);
         });
         onUpdateProfiles(merged);
       }
@@ -334,8 +337,8 @@ export default function OneYesSyncTab({
         app: 'cloudchat',
         version: 1,
         updatedAt: Date.now(),
-        // 头像为客户端本地设置，不上传云端
-        accounts: profiles.map(p => ({ ...p, avatarUrl: '', avatar: '', avatarDataUrl: '' })),
+        // 用户昵称与头像均为客户端本地设置，不上传云端
+        accounts: profiles.map(stripLocalPersonalFields),
         aiConfig
       };
 
