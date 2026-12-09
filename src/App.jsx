@@ -210,7 +210,7 @@ export default function App() {
           setConfirmOpen(true);
         }
       }
-    }, 4500);
+    }, 1500);
 
     return () => {
       clearTimeout(initTimer);

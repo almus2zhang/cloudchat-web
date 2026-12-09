@@ -256,13 +256,13 @@ export default function RtcLiveModal({
       setStatusMsg(`正在实时观看 · ${target.username || target.deviceId}`);
     } catch (err) {
       const msg = err?.message || '';
-      // 如果对方刚被远程唤醒（404 尚未推流就绪），每 2 秒自动重试最多 15 次（30秒）
-      if (msg.includes('404') && attempt < 15) {
+      // 如果对方刚被远程唤醒（404 尚未推流就绪），每 1 秒自动重试最多 25 次
+      if (msg.includes('404') && attempt < 25) {
         setStatus('waiting');
-        setStatusMsg(`等待对方摄像头就绪中... (${attempt + 1}/15)`);
+        setStatusMsg(`等待对方摄像头就绪中... (${attempt + 1}/25)`);
         watchRetryTimerRef.current = setTimeout(() => {
           startWatchingTarget(target, attempt + 1);
-        }, 2000);
+        }, 1000);
       } else {
         setStatus('error');
         setStatusMsg(msg || '拉流观看失败');

@@ -78,24 +78,36 @@ function getRtcAuthHeader(rtcConfig) {
   }
 }
 
-function waitForIceGatheringComplete(pc, timeoutMs = 1500) {
+function waitForIceGatheringComplete(pc, timeoutMs = 350) {
   return new Promise((resolve) => {
     if (pc.iceGatheringState === 'complete') {
       resolve();
       return;
     }
     let settled = false;
+    let hasCandidate = false;
     const finish = () => {
       if (settled) return;
       settled = true;
       pc.removeEventListener('icegatheringstatechange', onStateChange);
+      pc.removeEventListener('icecandidate', onCandidate);
       clearTimeout(timer);
       resolve();
     };
     const onStateChange = () => {
       if (pc.iceGatheringState === 'complete') finish();
     };
+    const onCandidate = (e) => {
+      if (e.candidate) {
+        hasCandidate = true;
+        // 服务端已有固定公网 IP:38324，只要收集到本地候选后稍等 80ms 即可发出 SDP，无需等全部网卡/STUN 超时
+        setTimeout(() => { if (hasCandidate) finish(); }, 80);
+      } else {
+        finish();
+      }
+    };
     pc.addEventListener('icegatheringstatechange', onStateChange);
+    pc.addEventListener('icecandidate', onCandidate);
     const timer = setTimeout(finish, timeoutMs);
   });
 }
@@ -120,10 +132,8 @@ export async function startWhipPublish({ stream, streamPath, rtcConfig, onStateC
   const whipUrl = `${baseUrl}/${encodeURIComponent(streamPath)}/whip`;
 
   const pc = new RTCPeerConnection({
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun.miwifi.com:3478' }
-    ]
+    // 服务端 MediaMTX 已固定广播公网 IP + 38324 端口，无需等待外网 STUN 超时
+    iceServers: []
   });
 
   if (onStateChange) {
@@ -136,7 +146,7 @@ export async function startWhipPublish({ stream, streamPath, rtcConfig, onStateC
 
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  await waitForIceGatheringComplete(pc, 1500);
+  await waitForIceGatheringComplete(pc, 350);
 
   const headers = {
     'Content-Type': 'application/sdp'
@@ -188,10 +198,7 @@ export async function startWhepPlay({ streamPath, rtcConfig, onStream, onStateCh
   const whepUrl = `${baseUrl}/${encodeURIComponent(streamPath)}/whep`;
 
   const pc = new RTCPeerConnection({
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun.miwifi.com:3478' }
-    ]
+    iceServers: []
   });
 
   const remoteStream = new MediaStream();
@@ -219,7 +226,7 @@ export async function startWhepPlay({ streamPath, rtcConfig, onStream, onStateCh
 
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  await waitForIceGatheringComplete(pc, 1500);
+  await waitForIceGatheringComplete(pc, 350);
 
   const headers = {
     'Content-Type': 'application/sdp'
