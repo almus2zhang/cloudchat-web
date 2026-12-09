@@ -82,7 +82,11 @@ export default function ChatArea({
   activeUploads,
   onInsertGroupedMessage,
   onRemoteShare,
-  onOpenForwardModal
+  onOpenForwardModal,
+  onlineCount = 0,
+  isLiveStreaming = false,
+  onOpenOnlineClients,
+  onOpenRtcPublish
 }) {
   const [inputText, setInputText] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
@@ -1583,6 +1587,37 @@ export default function ChatArea({
           </button>
         )}
 
+        {/* Online Clients List & Live Camera Buttons */}
+        {selectedMessageIds.size === 0 && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenOnlineClients && onOpenOnlineClients()}
+              className="h-8 px-2.5 flex items-center justify-center gap-1.5 rounded-full bg-bgPrimary/60 border border-borderColor hover:border-emerald-500/60 hover:bg-emerald-500/10 text-xs font-semibold text-textSecondary hover:text-emerald-400 transition-all shrink-0"
+              title="查看在线客户端列表与远程摄像头"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span>在线</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-400 font-mono text-[10px]">
+                {onlineCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenRtcPublish && onOpenRtcPublish('camera')}
+              className={`h-8 px-2.5 flex items-center justify-center gap-1.5 rounded-full border text-xs font-semibold transition-all shrink-0 ${
+                isLiveStreaming
+                  ? 'bg-red-500/15 border-red-500/40 text-red-400 animate-pulse'
+                  : 'bg-bgPrimary/60 border-borderColor hover:border-accentColor text-textSecondary hover:text-accentColor'
+              }`}
+              title="共享摄像头或推送本地视频流"
+            >
+              <i className="fa-solid fa-video text-xs"></i>
+              <span className="hidden sm:inline">{isLiveStreaming ? '直播中' : '推流'}</span>
+            </button>
+          </div>
+        )}
+
         {/* Scroll Lock & Privacy Controls */}
         {selectedMessageIds.size === 0 && (
           <div className="flex flex-wrap items-center shrink-0 ml-auto gap-2">
@@ -3037,6 +3072,18 @@ export default function ChatArea({
               title="Share simulated location"
             >
               <i className="fa-solid fa-location-dot text-base"></i>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenRtcPublish && onOpenRtcPublish('camera')}
+              className={`w-9 h-9 rounded flex items-center justify-center transition-all shrink-0 ${
+                isLiveStreaming
+                  ? 'text-red-400 bg-red-500/10 animate-pulse'
+                  : 'text-textSecondary hover:text-accentColor hover:bg-white/5'
+              }`}
+              title="开启摄像头或视频文件推流 (WebRTC)"
+            >
+              <i className="fa-solid fa-video text-base"></i>
             </button>
 
             <div className="flex-1 min-w-0 bg-bgPrimary border border-borderColor rounded px-3 py-1 flex items-center">

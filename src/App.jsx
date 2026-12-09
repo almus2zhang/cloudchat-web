@@ -13,6 +13,19 @@ import GuideModal from './components/GuideModal';
 import ForwardToProfileModal from './components/ForwardToProfileModal';
 import ForwardProgressModal from './components/ForwardProgressModal';
 import OtaUpdateModal from './components/OtaUpdateModal';
+import OnlineClientsModal from './components/OnlineClientsModal';
+import RtcLiveModal from './components/RtcLiveModal';
+import {
+  getDeviceId,
+  getDevicePlatform,
+  getRtcConfig,
+  saveRtcConfig,
+  buildStreamPath,
+  syncPresenceHeartbeat,
+  fetchOnlineClients,
+  sendRemoteCameraCommand,
+  pollRemoteCameraCommand
+} from './services/rtcService';
 import { checkDesktopUpdate, APP_VERSION, getIgnoredDesktopVersion, compareVersions } from './services/otaService';
 import { StorageClient, checkWebLanStatus } from './services/storage';
 import { initDB, cacheFile, getCachedFile, clearMediaCacheKeepAvatars, deleteCachedFile } from './services/db';
@@ -94,6 +107,24 @@ export default function App() {
   const [otaUpdateInfo, setOtaUpdateInfo] = useState(null);
   const [showOtaModal, setShowOtaModal] = useState(false);
 
+  // WebRTC & Online Presence States
+  const [myDeviceId] = useState(() => getDeviceId());
+  const [onlineClients, setOnlineClients] = useState([]);
+  const [onlineModalOpen, setOnlineModalOpen] = useState(false);
+  const [allowRemoteCamera, setAllowRemoteCamera] = useState(() => getRtcConfig().allowRemoteCamera !== false);
+  const [myStreamingInfo, setMyStreamingInfo] = useState({ isStreaming: false, streamPath: '', streamType: '' });
+  const myStreamingInfoRef = useRef(myStreamingInfo);
+  myStreamingInfoRef.current = myStreamingInfo;
+  const allowRemoteCameraRef = useRef(allowRemoteCamera);
+  allowRemoteCameraRef.current = allowRemoteCamera;
+  const [rtcModalState, setRtcModalState] = useState({
+    isOpen: false,
+    mode: 'publish', // 'publish' | 'watch'
+    initialSourceType: 'camera',
+    autoStart: false,
+    targetClient: null
+  });
+
   useEffect(() => {
     const timer = setTimeout(async () => {
       try {
@@ -111,6 +142,82 @@ export default function App() {
     }, 3000);
     return () => clearTimeout(timer);
   }, []);
+
+  // Online Presence Heartbeat & Remote Camera Command Polling
+  const doPresenceHeartbeat = React.useCallback(async () => {
+    const client = activeClientRef.current;
+    const prof = currentProfileRef.current;
+    if (!client || !prof) return;
+    const sInfo = myStreamingInfoRef.current;
+    const myEntry = {
+      deviceId: myDeviceId,
+      username: prof.username || (getDevicePlatform() === 'desktop' ? 'Desktop' : 'WebUser'),
+      platform: getDevicePlatform(),
+      isStreaming: !!sInfo.isStreaming,
+      streamPath: sInfo.streamPath || '',
+      streamType: sInfo.streamType || '',
+      allowRemoteCamera: allowRemoteCameraRef.current
+    };
+    const list = await syncPresenceHeartbeat({ client, myEntry });
+    if (Array.isArray(list)) {
+      setOnlineClients(list);
+    }
+  }, [myDeviceId]);
+
+  useEffect(() => {
+    if (!activeProfileId) return;
+    const initTimer = setTimeout(() => {
+      doPresenceHeartbeat();
+    }, 1500);
+
+    const hbInterval = setInterval(() => {
+      doPresenceHeartbeat();
+    }, 15000);
+
+    const cmdInterval = setInterval(async () => {
+      const client = activeClientRef.current;
+      const prof = currentProfileRef.current;
+      if (!client || !prof) return;
+      const cmd = await pollRemoteCameraCommand({ client, myDeviceId });
+      if (cmd && cmd.action === 'start_camera') {
+        if (allowRemoteCameraRef.current) {
+          addDebugLog(`[RTC] 收到来自 ${cmd.fromName || cmd.fromDeviceId} 的远程开启摄像头指令，自动启动推流`);
+          setRtcModalState({
+            isOpen: true,
+            mode: 'publish',
+            initialSourceType: 'camera',
+            autoStart: true,
+            targetClient: null
+          });
+        } else {
+          setConfirmConfig({
+            title: '远程摄像头请求',
+            message: `在线设备「${cmd.fromName || cmd.fromDeviceId}」请求打开您的摄像头实时画面，是否允许？`,
+            confirmText: '允许打开',
+            cancelText: '拒绝',
+            isDanger: false,
+            onOk: () => {
+              setConfirmOpen(false);
+              setRtcModalState({
+                isOpen: true,
+                mode: 'publish',
+                initialSourceType: 'camera',
+                autoStart: true,
+                targetClient: null
+              });
+            }
+          });
+          setConfirmOpen(true);
+        }
+      }
+    }, 4500);
+
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(hbInterval);
+      clearInterval(cmdInterval);
+    };
+  }, [activeProfileId, myDeviceId, doPresenceHeartbeat]);
 
   // Folder nesting states: 移入文件夹 & 打包时选择父文件夹
   const [moveIntoFolderOpen, setMoveIntoFolderOpen] = useState(false);
@@ -2681,6 +2788,21 @@ export default function App() {
         onInsertGroupedMessage={handleInsertGroupedMessage}
         onRemoteShare={handleRemoteShare}
         onOpenForwardModal={handleOpenForwardModal}
+        onlineCount={onlineClients.length}
+        isLiveStreaming={myStreamingInfo.isStreaming}
+        onOpenOnlineClients={() => {
+          setOnlineModalOpen(true);
+          doPresenceHeartbeat();
+        }}
+        onOpenRtcPublish={(sourceType = 'camera') => {
+          setRtcModalState({
+            isOpen: true,
+            mode: 'publish',
+            initialSourceType: sourceType,
+            autoStart: false,
+            targetClient: null
+          });
+        }}
       />
 
       {/* Forward to Other Profile Modal */}
@@ -2860,6 +2982,98 @@ export default function App() {
         onClose={() => setShowOtaModal(false)}
         updateInfo={otaUpdateInfo}
         currentVersion={APP_VERSION}
+      />
+
+      {/* Online Clients List Modal */}
+      <OnlineClientsModal
+        isOpen={onlineModalOpen}
+        onClose={() => setOnlineModalOpen(false)}
+        onlineClients={onlineClients}
+        myDeviceId={myDeviceId}
+        isStreaming={myStreamingInfo.isStreaming}
+        allowRemoteCamera={allowRemoteCamera}
+        onToggleAllowRemote={(val) => {
+          setAllowRemoteCamera(val);
+          const cfg = getRtcConfig();
+          saveRtcConfig({ ...cfg, allowRemoteCamera: val });
+          setTimeout(() => doPresenceHeartbeat(), 100);
+        }}
+        onStartMyStream={() => {
+          setRtcModalState({
+            isOpen: true,
+            mode: 'publish',
+            initialSourceType: 'camera',
+            autoStart: false,
+            targetClient: null
+          });
+        }}
+        onStopMyStream={() => {
+          setRtcModalState(prev => ({ ...prev, isOpen: false }));
+          setMyStreamingInfo({ isStreaming: false, streamPath: '', streamType: '' });
+          setTimeout(() => doPresenceHeartbeat(), 100);
+        }}
+        onWatchClient={(target) => {
+          setOnlineModalOpen(false);
+          setRtcModalState({
+            isOpen: true,
+            mode: 'watch',
+            initialSourceType: 'camera',
+            autoStart: false,
+            targetClient: target
+          });
+        }}
+        onWakeAndWatchClient={async (target) => {
+          const client = activeClientRef.current;
+          const prof = currentProfileRef.current;
+          if (!client || !prof) return;
+          const targetStreamPath = target.streamPath || buildStreamPath(prof, target.deviceId);
+          try {
+            await sendRemoteCameraCommand({
+              client,
+              targetDeviceId: target.deviceId,
+              action: 'start_camera',
+              fromDeviceId: myDeviceId,
+              fromName: prof.username || '在线成员',
+              streamPath: targetStreamPath
+            });
+            setOnlineModalOpen(false);
+            setRtcModalState({
+              isOpen: true,
+              mode: 'watch',
+              initialSourceType: 'camera',
+              autoStart: false,
+              targetClient: { ...target, streamPath: targetStreamPath }
+            });
+          } catch (err) {
+            alert('发送远程摄像头请求失败: ' + (err?.message || err));
+          }
+        }}
+        onRefreshPresence={async () => {
+          const client = activeClientRef.current;
+          await doPresenceHeartbeat();
+          if (client) {
+            const fresh = await fetchOnlineClients(client);
+            if (Array.isArray(fresh) && fresh.length > 0) setOnlineClients(fresh);
+          }
+        }}
+      />
+
+      {/* WebRTC Live Publish / Watch Modal */}
+      <RtcLiveModal
+        isOpen={rtcModalState.isOpen}
+        onClose={() => setRtcModalState(prev => ({ ...prev, isOpen: false }))}
+        mode={rtcModalState.mode}
+        initialSourceType={rtcModalState.initialSourceType}
+        autoStart={rtcModalState.autoStart}
+        targetClient={rtcModalState.targetClient}
+        currentProfile={currentProfile}
+        myDeviceId={myDeviceId}
+        onPublishingStateChange={(isStreaming, streamPath, streamType) => {
+          const next = { isStreaming, streamPath, streamType };
+          setMyStreamingInfo(next);
+          myStreamingInfoRef.current = next;
+          setTimeout(() => doPresenceHeartbeat(), 100);
+        }}
       />
 
     </div>
