@@ -46,6 +46,91 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
     }
 }
 
+// XHR PUT upload with inactivity (stall) timeout & real-time byte progress
+export function uploadWithXhr(url, headers = {}, body, onProgressBytes, stallTimeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+        if (typeof XMLHttpRequest === 'undefined') {
+            const err = new Error('XMLHttpRequest unavailable');
+            err.isXhrTransportBlocked = true;
+            reject(err);
+            return;
+        }
+        const xhr = new XMLHttpRequest();
+        const totalSize = body?.size ?? body?.byteLength ?? body?.length ?? 0;
+        let lastLoaded = 0;
+        let settled = false;
+        let stallTimer = null;
+
+        const resetStallTimer = () => {
+            if (stallTimer) clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                try { xhr.abort(); } catch (_) {}
+                reject(new Error(`上传长时间无响应 (${Math.round(stallTimeoutMs / 1000)}秒无进度)`));
+            }, stallTimeoutMs);
+        };
+
+        xhr.open('PUT', url, true);
+        xhr.timeout = 0; // No total duration limit; rely on stallTimer
+        Object.keys(headers || {}).forEach((k) => {
+            if (headers[k] !== undefined && headers[k] !== null) {
+                xhr.setRequestHeader(k, headers[k]);
+            }
+        });
+
+        resetStallTimer();
+
+        xhr.upload.onloadstart = () => {
+            resetStallTimer();
+        };
+
+        xhr.upload.onprogress = (e) => {
+            if (settled) return;
+            if (e.loaded > lastLoaded) {
+                lastLoaded = e.loaded;
+                resetStallTimer();
+            }
+            if (onProgressBytes) {
+                const total = e.lengthComputable && e.total > 0 ? e.total : totalSize;
+                onProgressBytes(e.loaded, total);
+            }
+        };
+
+        xhr.onload = () => {
+            if (settled) return;
+            settled = true;
+            if (stallTimer) clearTimeout(stallTimer);
+            if (xhr.status >= 200 && xhr.status < 300) {
+                resolve(xhr);
+            } else {
+                reject(new Error(`Upload failed: ${xhr.status} ${xhr.statusText || ''}`));
+            }
+        };
+
+        xhr.onerror = () => {
+            if (settled) return;
+            settled = true;
+            if (stallTimer) clearTimeout(stallTimer);
+            const err = new Error('Network/CORS error during XHR upload');
+            // If no bytes were confirmed by server (status === 0), allow fallback to tauriFetch
+            if (xhr.status === 0) {
+                err.isXhrTransportBlocked = true;
+            }
+            reject(err);
+        };
+
+        xhr.onabort = () => {
+            if (settled) return;
+            settled = true;
+            if (stallTimer) clearTimeout(stallTimer);
+            reject(new Error('上传已取消'));
+        };
+
+        xhr.send(body);
+    });
+}
+
 // Download progress helper: reads a fetch Response body with progress callbacks
 // Supports pause/cancel via dlState object
 export async function readResponseWithProgress(response, onProgress, dlState) {
@@ -448,19 +533,40 @@ class WebDavStorageClient {
         return this.executeWithDynamicRetry(async () => {
             await this.ensureDirectoriesExist();
             const url = this.getUrl(fileName);
-            const response = await fetchWithTimeout(url, {
-                method: 'PUT',
-                headers: {
-                    'Authorization': this.getAuthHeader(),
-                    'Content-Type': contentType || 'application/octet-stream'
-                },
-                body: file
-            }, 60000);
+            const totalBytes = file?.size ?? file?.byteLength ?? file?.length ?? 0;
+            const headers = {
+                'Authorization': this.getAuthHeader(),
+                'Content-Type': contentType || 'application/octet-stream'
+            };
 
-            if (!response.ok) {
-                throw new Error(`Upload failed: ${response.status} ${response.statusText || ''}`);
+            try {
+                await uploadWithXhr(url, headers, file, (loaded, total) => {
+                    if (onProgress) {
+                        const denom = total > 0 ? total : totalBytes;
+                        const pct = denom > 0 ? Math.min(99, Math.round((loaded / denom) * 100)) : 0;
+                        onProgress(pct, loaded, denom);
+                    }
+                }, 60000);
+            } catch (xhrErr) {
+                if (!xhrErr?.isXhrTransportBlocked) {
+                    throw xhrErr;
+                }
+                // Fallback to tauriFetch / fetch with size-aware generous timeout (min 5m, max 2h)
+                const fallbackTimeoutMs = Math.min(7200000, Math.max(300000, Math.ceil((totalBytes / 8192) * 1000)));
+                logDebug(`[Upload Fallback] XHR受限，切换为 fetch 上传 (超时 ${Math.round(fallbackTimeoutMs / 1000)}s)`);
+                if (onProgress) onProgress(1, 0, totalBytes);
+                const response = await fetchWithTimeout(url, {
+                    method: 'PUT',
+                    headers,
+                    body: file
+                }, fallbackTimeoutMs);
+
+                if (!response.ok) {
+                    throw new Error(`Upload failed: ${response.status} ${response.statusText || ''}`);
+                }
             }
-            if (onProgress) onProgress(100);
+
+            if (onProgress) onProgress(100, totalBytes, totalBytes);
             return url;
         });
     }
@@ -469,20 +575,40 @@ class WebDavStorageClient {
         return this.executeWithDynamicRetry(async () => {
             await this.ensureDirectoriesExist();
             const url = this.getUrl(fileName);
-            const response = await fetchWithTimeout(url, {
-                method: 'PUT',
-                headers: {
-                    'Authorization': this.getAuthHeader(),
-                    'Content-Type': contentType || 'application/octet-stream',
-                    'Content-Range': `bytes ${startByte}-${endByte}/${totalLength}`
-                },
-                body: fileChunk
-            }, 60000);
+            const chunkBytes = fileChunk?.size ?? fileChunk?.byteLength ?? fileChunk?.length ?? 0;
+            const headers = {
+                'Authorization': this.getAuthHeader(),
+                'Content-Type': contentType || 'application/octet-stream',
+                'Content-Range': `bytes ${startByte}-${endByte}/${totalLength}`
+            };
 
-            if (!response.ok) {
-                throw new Error(`Range upload failed: ${response.status} ${response.statusText || ''}`);
+            try {
+                await uploadWithXhr(url, headers, fileChunk, (loaded, total) => {
+                    if (onProgress) {
+                        const denom = total > 0 ? total : chunkBytes;
+                        const pct = denom > 0 ? Math.min(99, Math.round((loaded / denom) * 100)) : 0;
+                        onProgress(pct, loaded, denom);
+                    }
+                }, 60000);
+            } catch (xhrErr) {
+                if (!xhrErr?.isXhrTransportBlocked) {
+                    throw xhrErr;
+                }
+                const fallbackTimeoutMs = Math.min(7200000, Math.max(300000, Math.ceil((chunkBytes / 8192) * 1000)));
+                logDebug(`[Range Upload Fallback] XHR受限，切换为 fetch 上传 (超时 ${Math.round(fallbackTimeoutMs / 1000)}s)`);
+                if (onProgress) onProgress(1, 0, chunkBytes);
+                const response = await fetchWithTimeout(url, {
+                    method: 'PUT',
+                    headers,
+                    body: fileChunk
+                }, fallbackTimeoutMs);
+
+                if (!response.ok) {
+                    throw new Error(`Range upload failed: ${response.status} ${response.statusText || ''}`);
+                }
             }
-            if (onProgress) onProgress(100);
+
+            if (onProgress) onProgress(100, chunkBytes, chunkBytes);
             return url;
         });
     }
@@ -1155,29 +1281,17 @@ class S3StorageClient {
         const url = this.getUrl(fileName);
         const headers = { 'Content-Type': contentType };
         signS3Request('PUT', url, this.config, headers);
+        const totalBytes = file?.size ?? file?.byteLength ?? file?.length ?? 0;
 
-        return new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open('PUT', url, true);
-            Object.keys(headers).forEach(k => xhr.setRequestHeader(k, headers[k]));
-
-            xhr.upload.onprogress = (e) => {
-                if (e.lengthComputable && onProgress) {
-                    const progress = Math.round((e.loaded / e.total) * 100);
-                    onProgress(progress);
-                }
-            };
-
-            xhr.onload = () => {
-                if (xhr.status >= 200 && xhr.status < 300) {
-                    resolve(url);
-                } else {
-                    reject(new Error(`S3 upload failed: ${xhr.status}`));
-                }
-            };
-            xhr.onerror = () => reject(new Error('Network error during S3 upload'));
-            xhr.send(file);
-        });
+        await uploadWithXhr(url, headers, file, (loaded, total) => {
+            if (onProgress) {
+                const denom = total > 0 ? total : totalBytes;
+                const progress = denom > 0 ? Math.min(99, Math.round((loaded / denom) * 100)) : 0;
+                onProgress(progress, loaded, denom);
+            }
+        }, 60000);
+        if (onProgress) onProgress(100, totalBytes, totalBytes);
+        return url;
     }
 
     async copyFile(sourceFileName, destSubPath) {

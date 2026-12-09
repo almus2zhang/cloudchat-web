@@ -2949,22 +2949,31 @@ export default function ChatArea({
                           </div>
                         )}
 
-                        {item.status === 'SENDING' && activeUploads && activeUploads[item.id] !== undefined && (
-                          <div className="mt-2 w-full min-w-[180px] font-sans">
-                            <div className="flex justify-between items-center text-[10px] text-white/80 mb-1 leading-none">
-                              <span className="flex items-center gap-1">
-                                <i className="fa-solid fa-spinner fa-spin text-[8px]"></i> Uploading...
-                              </span>
-                              <span className="font-mono font-semibold">{activeUploads[item.id]}%</span>
+                        {item.status === 'SENDING' && activeUploads && activeUploads[item.id] !== undefined && (() => {
+                          const uploadInfo = typeof activeUploads[item.id] === 'object'
+                            ? activeUploads[item.id]
+                            : { percent: activeUploads[item.id], speedBps: 0 };
+                          const pct = Math.max(0, Math.min(100, uploadInfo.percent || 0));
+                          const speedText = uploadInfo.speedBps > 0 ? `${formatSize(uploadInfo.speedBps)}/s` : '';
+                          return (
+                            <div className="mt-2 w-full min-w-[180px] font-sans">
+                              <div className="flex justify-between items-center text-[10px] text-white/80 mb-1 leading-none gap-2">
+                                <span className="flex items-center gap-1">
+                                  <i className="fa-solid fa-spinner fa-spin text-[8px]"></i> Uploading...
+                                </span>
+                                <span className="font-mono font-semibold">
+                                  {pct}%{speedText ? ` · ${speedText}` : ''}
+                                </span>
+                              </div>
+                              <div className="h-1 bg-black/25 rounded-full overflow-hidden">
+                                <div 
+                                  className="h-full bg-white transition-all duration-150"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
                             </div>
-                            <div className="h-1 bg-black/25 rounded-full overflow-hidden">
-                              <div 
-                                className="h-full bg-white transition-all duration-150"
-                                style={{ width: `${activeUploads[item.id]}%` }}
-                              />
-                            </div>
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         {item.caption && (
                           <div className={`mt-1 px-2 py-1 rounded text-xs border flex items-center gap-1.5 break-words ${

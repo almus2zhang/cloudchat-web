@@ -1065,10 +1065,26 @@ export default function App() {
             }
           }
 
-          const updateProgress = (overall) => {
+          let lastSpeedTime = Date.now();
+          let lastSpeedBytes = 0;
+          let currentSpeedBps = 0;
+
+          const updateProgress = (overall, loadedBytes = 0, totalBytes = fileSize) => {
+            const now = Date.now();
+            const dt = now - lastSpeedTime;
+            if (dt >= 400 && loadedBytes > lastSpeedBytes) {
+              currentSpeedBps = Math.round(((loadedBytes - lastSpeedBytes) * 1000) / dt);
+              lastSpeedTime = now;
+              lastSpeedBytes = loadedBytes;
+            }
             setActiveUploads(prev => ({
               ...prev,
-              [newMsg.id]: overall
+              [newMsg.id]: {
+                percent: overall,
+                speedBps: currentSpeedBps,
+                loadedBytes,
+                totalBytes
+              }
             }));
           };
 
@@ -1096,9 +1112,10 @@ export default function App() {
                 const start = i * chunkSize;
                 const end = Math.min(start + chunkSize, fileSize);
                 const chunk = properFile.slice(start, end);
-                await client.uploadFileRange(chunk, fileName, properFile.type, start, end - 1, fileSize, (prog) => {
-                  const overall = Math.round(((i * 100) / totalChunks) + (prog / totalChunks));
-                  updateProgress(overall);
+                await client.uploadFileRange(chunk, fileName, properFile.type, start, end - 1, fileSize, (prog, loadedInChunk = 0) => {
+                  const totalLoaded = start + (loadedInChunk > 0 ? loadedInChunk : Math.round(((end - start) * prog) / 100));
+                  const overall = fileSize > 0 ? Math.min(100, Math.round((totalLoaded / fileSize) * 100)) : Math.round(((i * 100) / totalChunks) + (prog / totalChunks));
+                  updateProgress(overall, totalLoaded, fileSize);
                 });
               }
             } else {
@@ -1108,15 +1125,17 @@ export default function App() {
                 const end = Math.min(start + chunkSize, fileSize);
                 const chunk = properFile.slice(start, end);
                 const partName = `${fileName}.part${i}`;
-                await client.uploadFile(chunk, partName, properFile.type, (prog) => {
-                  const overall = Math.round(((i * 100) / totalChunks) + (prog / totalChunks));
-                  updateProgress(overall);
+                await client.uploadFile(chunk, partName, properFile.type, (prog, loadedInChunk = 0) => {
+                  const totalLoaded = start + (loadedInChunk > 0 ? loadedInChunk : Math.round(((end - start) * prog) / 100));
+                  const overall = fileSize > 0 ? Math.min(100, Math.round((totalLoaded / fileSize) * 100)) : Math.round(((i * 100) / totalChunks) + (prog / totalChunks));
+                  updateProgress(overall, totalLoaded, fileSize);
                 });
               }
             }
           } else {
-            await client.uploadFile(properFile, fileName, properFile.type, (prog) => {
-              updateProgress(prog);
+            await client.uploadFile(properFile, fileName, properFile.type, (prog, loadedBytes = 0, totalBytes = fileSize) => {
+              const effectiveLoaded = loadedBytes > 0 ? loadedBytes : Math.round((fileSize * prog) / 100);
+              updateProgress(prog, effectiveLoaded, totalBytes || fileSize);
             });
           }
 
@@ -1269,8 +1288,27 @@ export default function App() {
       }
 
       if (cachedFile) {
-        const updateProgress = (overall) => {
-          setActiveUploads(prev => ({ ...prev, [messageId]: overall }));
+        const retryTotalSize = cachedFile.size || 0;
+        let lastSpeedTime = Date.now();
+        let lastSpeedBytes = 0;
+        let currentSpeedBps = 0;
+        const updateProgress = (overall, loadedBytes = 0, totalBytes = retryTotalSize) => {
+          const now = Date.now();
+          const dt = now - lastSpeedTime;
+          if (dt >= 400 && loadedBytes > lastSpeedBytes) {
+            currentSpeedBps = Math.round(((loadedBytes - lastSpeedBytes) * 1000) / dt);
+            lastSpeedTime = now;
+            lastSpeedBytes = loadedBytes;
+          }
+          setActiveUploads(prev => ({
+            ...prev,
+            [messageId]: {
+              percent: overall,
+              speedBps: currentSpeedBps,
+              loadedBytes: loadedBytes > 0 ? loadedBytes : Math.round((retryTotalSize * overall) / 100),
+              totalBytes: totalBytes || retryTotalSize
+            }
+          }));
         };
         await client.uploadFile(cachedFile, fileName, cachedFile.type || 'application/octet-stream', updateProgress);
       }
