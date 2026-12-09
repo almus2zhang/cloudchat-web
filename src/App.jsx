@@ -24,6 +24,7 @@ import { checkDesktopUpdate, APP_VERSION, getIgnoredDesktopVersion, compareVersi
 import { StorageClient, checkWebLanStatus } from './services/storage';
 import { initDB, cacheFile, getCachedFile, clearMediaCacheKeepAvatars, deleteCachedFile } from './services/db';
 import { getMimeType, isImageFile, isVideoFile, isAudioFile, getMessageType, ensureProperFile } from './utils/mimeUtils';
+import { shortenUrlWithXgd } from './utils/urlShortener';
 
 // Global media URL lookup cache
 const cachedMediaUrls = {};
@@ -1605,7 +1606,9 @@ export default function App() {
             if (destFileName) {
               successCount++;
               if (shareBaseUrl) {
-                generatedLinks.push(`${shareBaseUrl}/${destFileName}`);
+                const rawLink = `${shareBaseUrl}/${destFileName}`;
+                const finalLink = await shortenUrlWithXgd(rawLink);
+                generatedLinks.push(finalLink);
               }
             }
           }
